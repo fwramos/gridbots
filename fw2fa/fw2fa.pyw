@@ -5,8 +5,8 @@ import tkinter as tk
 from urllib.parse import urlparse, parse_qs, unquote
 
 APP = "FW 2FA"
-VERSION = "2.1"
-BUILD = 21
+VERSION = "2.2"
+BUILD = 22
 DATA = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP)
 FILE = os.path.join(DATA, "chaves.dat")
 
@@ -14,8 +14,14 @@ FILE = os.path.join(DATA, "chaves.dat")
 B32 = re.compile(r"^[A-Z2-7]+=*$")
 
 def clean_secret(s):
-    s = re.sub(r"[\s-]", "", s).upper()
-    return s if len(s.rstrip("=")) >= 16 and B32.match(s) else None
+    orig = re.sub(r"[\s-]", "", s)
+    up = orig.upper(); core = up.rstrip("=")
+    if len(core) < 16 or not B32.match(up) or len(core) % 8 in (1, 3, 6):
+        return None
+    # nome de usuário só com letras minúsculas (ex.: mariahernandesgomes) não é chave
+    if not re.search(r"[2-7]", core) and not orig.rstrip("=").isupper():
+        return None
+    return up
 
 def totp(secret, period=30, digits=6, algo="SHA1", t=None):
     key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
@@ -239,7 +245,7 @@ class App:
         s.small_btn(hd, "Copiar todos os códigos", s.copy_all).pack(side="right")
         s.toast = tk.Label(right, text="", fg=A1, bg=PANEL, font=("Segoe UI", 9, "bold")); s.toast.pack(anchor="e", padx=14)
         cols = tk.Frame(right, bg=PANEL); cols.pack(fill="x", padx=18)
-        for t, w in (("CONTA", 0), ("CHAVE", 12), ("CÓDIGO", 10), ("", 5)):
+        for t, w in (("CONTA", 0), ("", 7), ("CÓDIGO", 8), ("CHAVE", 12)):
             tk.Label(cols, text=t, fg=DIM, bg=PANEL, font=("Segoe UI", 8, "bold"), width=w or None, anchor="w").pack(side="left" if t == "CONTA" else "right", fill="x", expand=(t == "CONTA"))
         wrap = tk.Frame(right, bg=PANEL); wrap.pack(fill="both", expand=True, padx=6, pady=(2, 8))
         s.cv = tk.Canvas(wrap, bg=PANEL, highlightthickness=0); sb = tk.Scrollbar(wrap, command=s.cv.yview)
