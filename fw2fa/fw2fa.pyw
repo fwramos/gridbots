@@ -5,8 +5,8 @@ import tkinter as tk
 from urllib.parse import urlparse, parse_qs, unquote
 
 APP = "FW 2FA"
-VERSION = "2.2"
-BUILD = 22
+VERSION = "3.0"
+BUILD = 30
 DATA = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP)
 FILE = os.path.join(DATA, "chaves.dat")
 
@@ -119,6 +119,13 @@ def _dpapi(data, protect):
     return r
 
 SEG_DEFAULT = ["Ativos", "Em montagem", "Com erro"]
+import socket
+try:
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+except Exception:                       # .exe antigo sem esse módulo: o resto funciona, só o celular fica desligado
+    BaseHTTPRequestHandler = ThreadingHTTPServer = None
+
+def _nid(): return os.urandom(5).hex()
 
 def load_data():
     try:
@@ -126,13 +133,17 @@ def load_data():
             raw = _dpapi(f.read(), False).decode("utf-8")
     except Exception:
         raw = ""
+    d = None
     try:
         d = json.loads(raw)
-        if isinstance(d, dict) and "segs" in d: return d
     except Exception:
         pass
-    d = {"segs": [[n, ""] for n in SEG_DEFAULT], "cur": 0}
-    if raw.strip(): d["segs"][0][1] = raw                       # versão 1.0: tudo vai para "Ativos"
+    if not isinstance(d, dict) or "segs" not in d:
+        d = {"segs": [[n, ""] for n in SEG_DEFAULT], "cur": 0}
+        if raw.strip(): d["segs"][0][1] = raw                   # versão 1.0: tudo vai para "Ativos"
+    if d["segs"] and isinstance(d["segs"][0], list):            # versão 2.x → segmentos com id
+        d["segs"] = [{"id": _nid(), "name": n, "text": t, "rev": 1} for n, t in d["segs"]]
+    d.setdefault("rev", 1); d.setdefault("tokens", [])
     return d
 
 def save_data(d):
@@ -143,6 +154,118 @@ def save_data(d):
         os.replace(FILE + ".tmp", FILE)
     except Exception:
         pass
+
+class Store:
+    """Dados compartilhados entre a janela do PC e o celular. Toda mudança aumenta a revisão e acorda quem está esperando."""
+    def __init__(s):
+        s.d = load_data(); s.cv = threading.Condition(); s.listeners = []
+    @property
+    def rev(s): return s.d["rev"]
+    def segs(s): return s.d["segs"]
+    def seg(s, sid): return next((x for x in s.d["segs"] if x["id"] == sid), None)
+    def snapshot(s):
+        with s.cv: return {"rev": s.d["rev"], "segs": [dict(x) for x in s.d["segs"]]}
+    def _bump(s, origin):
+        s.d["rev"] += 1; save_data(s.d); s.cv.notify_all()
+        for f in list(s.listeners):
+            try: f(origin)
+            except Exception: pass
+    def set_text(s, sid, text, base=None, origin="pc"):
+        with s.cv:
+            g = s.seg(sid)
+            if g is None: return
+            if g["text"] == text: return
+            if base is not None and base != g["rev"]:             # mudou dos dois lados: guarda a versão do celular à parte
+                s.d["segs"].append({"id": _nid(), "name": g["name"] + " (celular)", "text": text, "rev": s.d["rev"] + 1})
+            else:
+                g["text"] = text; g["rev"] = s.d["rev"] + 1
+            s._bump(origin)
+    def add(s, name, origin="pc", text=""):
+        with s.cv:
+            sid = _nid(); s.d["segs"].append({"id": sid, "name": name, "text": text, "rev": s.d["rev"] + 1}); s._bump(origin); return sid
+    def rename(s, sid, name, origin="pc"):
+        with s.cv:
+            g = s.seg(sid)
+            if g: g["name"] = name; g["rev"] = s.d["rev"] + 1; s._bump(origin)
+    def delete(s, sid, origin="pc"):
+        with s.cv:
+            if len(s.d["segs"]) > 1 and s.seg(sid):
+                s.d["segs"] = [x for x in s.d["segs"] if x["id"] != sid]; s._bump(origin)
+    def wait(s, since, timeout=25):
+        with s.cv:
+            s.cv.wait_for(lambda: s.d["rev"] > since, timeout)
+        return s.snapshot()
+
+# ---------- sincronização com o celular (só na rede Wi-Fi de casa) ----------
+SYNC_PORT, DISC_PORT = 47630, 47631
+
+def lan_ip():
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect(("10.255.255.255", 1)); ip = u.getsockname()[0]; u.close(); return ip
+    except Exception:
+        return "127.0.0.1"
+
+class Sync:
+    def __init__(s, store, on_event):
+        s.st = store; s.on_event = on_event; s.code = None; s.code_until = 0
+    def new_code(s):
+        s.code = "%06d" % (int.from_bytes(os.urandom(4), "big") % 10 ** 6); s.code_until = time.time() + 300; return s.code
+    def token_ok(s, t):
+        return bool(t) and any(hmac.compare_digest(t, x["token"]) for x in s.st.d["tokens"])
+    def start(s):
+        sync = s
+        if BaseHTTPRequestHandler is None:
+            s.on_event("erro", "rode o \"Gerar EXE.bat\" de novo (uma vez) para ativar o celular"); return
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def _send(self, code, obj):
+                b = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(code); self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+            def _body(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                return json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+            def do_GET(self):
+                q = parse_qs(urlparse(self.path).query)
+                if urlparse(self.path).path == "/hello": return self._send(200, {"app": "FW2FA", "ver": VERSION, "pc": socket.gethostname()})
+                if not sync.token_ok((q.get("token") or [""])[0]): return self._send(401, {"erro": "pareie de novo"})
+                since = int((q.get("since") or ["0"])[0])
+                self._send(200, sync.st.wait(since) if since else sync.st.snapshot())
+            def do_POST(self):
+                path = urlparse(self.path).path
+                try: b = self._body()
+                except Exception: return self._send(400, {"erro": "json"})
+                if path == "/pair":
+                    if sync.code and time.time() < sync.code_until and hmac.compare_digest(str(b.get("code", "")), sync.code):
+                        tok = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip("="); dev = str(b.get("device") or "celular")[:40]
+                        sync.st.d["tokens"].append({"token": tok, "name": dev, "since": time.strftime("%d/%m %H:%M")}); save_data(sync.st.d)
+                        sync.code = None; sync.on_event("pareado", dev)
+                        return self._send(200, {"token": tok, "pc": socket.gethostname()})
+                    sync.fails = getattr(sync, "fails", 0) + 1
+                    if sync.fails >= 5: sync.code = None; sync.fails = 0      # muitas tentativas erradas: código cancelado
+                    return self._send(403, {"erro": "código errado ou vencido"})
+                if not sync.token_ok(b.get("token")): return self._send(401, {"erro": "pareie de novo"})
+                op = b.get("op")
+                if op == "text": sync.st.set_text(b.get("id"), str(b.get("text", "")), b.get("base"), "cel")
+                elif op == "add": sync.st.add(str(b.get("name") or "Novo")[:40], "cel", str(b.get("text", "")))
+                elif op == "rename": sync.st.rename(b.get("id"), str(b.get("name") or "")[:40], "cel")
+                elif op == "del": sync.st.delete(b.get("id"), "cel")
+                self._send(200, sync.st.snapshot())
+        def serve():
+            try:
+                ThreadingHTTPServer(("0.0.0.0", SYNC_PORT), H).serve_forever()
+            except Exception as e:
+                sync.on_event("erro", str(e))
+        def discover():
+            try:
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); u.bind(("", DISC_PORT))
+                while True:
+                    m, a = u.recvfrom(256)
+                    if m.startswith(b"FW2FA?"):
+                        u.sendto(json.dumps({"app": "FW2FA", "pc": socket.gethostname(), "port": SYNC_PORT, "ip": lan_ip()}).encode(), a)
+            except Exception:
+                pass
+        threading.Thread(target=serve, daemon=True).start(); threading.Thread(target=discover, daemon=True).start()
 
 # ---------- atualização (mesmo esquema do Proxy 4G: GitHub fwramos/gridbots/fw2fa) ----------
 UPD_API = "https://api.github.com/repos/fwramos/gridbots/contents/fw2fa/"
@@ -196,8 +319,12 @@ def mask(sec):
 
 class App:
     def __init__(s, root):
-        s.root = root; s.items = []; s.rows = []; s.dirty = 0; s.tick = 0
-        s.data = load_data(); s.cur = min(s.data.get("cur", 0), len(s.data["segs"]) - 1)
+        s.root = root; s.items = []; s.rows = []; s.dirty = 0; s.tick = 0; s.pending = 0
+        s.st = Store(); s.data = s.st.d
+        segs = s.st.segs(); s.cur_id = s.data.get("cur_id") or segs[min(s.data.get("cur", 0), len(segs) - 1)]["id"]
+        if not s.st.seg(s.cur_id): s.cur_id = segs[0]["id"]
+        s.sync = Sync(s.st, lambda kind, msg: root.after(0, lambda: s.sync_event(kind, msg)))
+        s.st.listeners.append(lambda origin: origin != "pc" and root.after(0, s.remote_changed))
         root.title(APP); root.configure(bg=BG); root.geometry("1080x660"); root.minsize(760, 440)
         try:
             root.iconbitmap(default=os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "icon.ico"))
@@ -218,6 +345,8 @@ class App:
             l = tk.Label(by, text=ch, bg=BG, font=("Segoe UI", 9, "bold")); l.pack(side="left"); s.letters.append(l)
         s.ver = tk.Label(top, text="v" + VERSION, fg=A1, bg="#0b1a12", font=("Segoe UI", 9, "bold"), padx=8, pady=2, cursor="hand2")
         s.ver.pack(side="right"); s.ver.bind("<Button-1>", lambda e: s.check(True))
+        s.phbtn = tk.Label(top, text="📱 Celular", fg=TEXT, bg="#16201b", font=("Segoe UI", 9, "bold"), padx=10, pady=3, cursor="hand2")
+        s.phbtn.pack(side="right", padx=(0, 8)); s.phbtn.bind("<Button-1>", lambda e: s.phone_dialog())
         s.updbtn = tk.Label(top, text="", fg="#03140a", bg=A1, font=("Segoe UI", 9, "bold"), padx=10, pady=3, cursor="hand2")
         s.updbtn.bind("<Button-1>", lambda e: s.do_update()); s.upd = None
         s.search = tk.StringVar(); s.search.trace_add("write", lambda *a: s.rebuild())
@@ -255,7 +384,7 @@ class App:
         s.cv.bind("<Configure>", lambda e: s.cv.itemconfigure(s.win, width=e.width))
         s.cv.bind_all("<MouseWheel>", lambda e: s.cv.yview_scroll(int(-e.delta / 120), "units"))
         body.add(right, minsize=380)
-        s.load_seg(); s.loop()
+        s.load_seg(); s.loop(); s.sync.start(); s.upd_phbtn()
         root.after(1500, s.check); root.after(30 * 60000, s.periodic)
 
     # ---------- atualização ----------
@@ -288,35 +417,48 @@ class App:
         b.bind("<Button-1>", lambda e: cmd()); return b
 
     # ---------- segmentos ----------
+    def cur_seg(s): return s.st.seg(s.cur_id) or s.st.segs()[0]
+
     def draw_segs(s):
         for w in s.segbar.winfo_children(): w.destroy()
-        for i, (name, text) in enumerate(s.data["segs"]):
-            n = sum(1 for it in parse_text(text) if it.get("secret"))
-            on = i == s.cur; col = SEGCOL.get(name, "#00c2ff")
+        for g in s.st.segs():
+            name = g["name"]; n = sum(1 for it in parse_text(g["text"]) if it.get("secret"))
+            on = g["id"] == s.cur_id; col = SEGCOL.get(name, "#00c2ff")
             f = tk.Frame(s.segbar, bg=col if on else LINE, padx=1, pady=1); f.pack(side="left", padx=(0, 6))
-            l = tk.Label(f, text="  ●  %s  %d  " % (name, n), fg="#03140a" if on else TEXT, bg=col if on else PANEL2,
+            l = tk.Label(f, text="  ●  %s  %d  " % (name, n), fg="#03140a" if on else col, bg=col if on else PANEL2,
                          font=("Segoe UI", 10, "bold"), pady=5, cursor="hand2")
             l.pack()
-            l.bind("<Button-1>", lambda e, i=i: s.switch(i)); l.bind("<Button-3>", lambda e, i=i: s.seg_menu(e, i))
-            if not on: l.config(fg=col)
+            l.bind("<Button-1>", lambda e, i=g["id"]: s.switch(i)); l.bind("<Button-3>", lambda e, i=g["id"]: s.seg_menu(e, i))
         add = tk.Label(s.segbar, text="  + segmento  ", fg=MUTED, bg=BG, font=("Segoe UI", 10), cursor="hand2", pady=5)
         add.pack(side="left"); add.bind("<Button-1>", lambda e: s.new_seg())
         tk.Label(s.segbar, text="botão direito no segmento: renomear / apagar", fg=DIM, bg=BG, font=("Segoe UI", 8)).pack(side="right")
 
     def store_cur(s):
         t = s.txt.get("1.0", "end-1c")
-        s.data["segs"][s.cur][1] = "" if t == HINT else t
-        s.data["cur"] = s.cur; save_data(s.data)
+        s.data["cur_id"] = s.cur_id
+        s.st.set_text(s.cur_id, "" if t == HINT else t, origin="pc")
 
     def load_seg(s):
-        name, text = s.data["segs"][s.cur]
-        s.txt.delete("1.0", "end"); s.txt.insert("1.0", text or HINT); s.txt.edit_reset(); s.txt.edit_modified(False)
-        s.ltitle.config(text="Chaves • " + name)
+        g = s.cur_seg(); s.cur_id = g["id"]
+        s.txt.delete("1.0", "end"); s.txt.insert("1.0", g["text"] or HINT); s.txt.edit_reset(); s.txt.edit_modified(False)
+        s.ltitle.config(text="Chaves • " + g["name"])
         s.parse(); s.draw_segs()
 
-    def switch(s, i):
-        if i == s.cur: return
-        s.store_cur(); s.cur = i; s.load_seg()
+    def switch(s, sid):
+        if sid == s.cur_id: return
+        s.store_cur(); s.cur_id = sid; s.load_seg()
+
+    def remote_changed(s):
+        """O celular mudou algo: atualiza a tela (sem perder o que está sendo digitado agora no PC)."""
+        if not s.st.seg(s.cur_id): s.cur_id = s.st.segs()[0]["id"]; s.load_seg(); return
+        g = s.cur_seg(); cur = s.txt.get("1.0", "end-1c"); cur = "" if cur == HINT else cur
+        if g["text"] != cur and s.pending == 0:
+            pos = s.txt.index("insert"); y = s.txt.yview()[0]
+            s.txt.delete("1.0", "end"); s.txt.insert("1.0", g["text"] or HINT); s.txt.edit_modified(False)
+            try: s.txt.mark_set("insert", pos); s.txt.yview_moveto(y)
+            except Exception: pass
+            s.parse(); s.flash("Atualizado pelo celular")
+        s.ltitle.config(text="Chaves • " + g["name"]); s.draw_segs()
 
     def ask(s, title, init=""):
         d = tk.Toplevel(s.root); d.title(title); d.configure(bg=PANEL); d.transient(s.root); d.grab_set(); d.resizable(False, False)
@@ -332,27 +474,62 @@ class App:
 
     def new_seg(s):
         n = s.ask("Nome do novo segmento")
-        if n: s.store_cur(); s.data["segs"].append([n, ""]); s.cur = len(s.data["segs"]) - 1; s.load_seg(); save_data(s.data)
+        if n: s.store_cur(); s.cur_id = s.st.add(n); s.load_seg()
 
-    def seg_menu(s, e, i):
+    def seg_menu(s, e, sid):
         m = tk.Menu(s.root, tearoff=0, bg=PANEL2, fg=TEXT, activebackground="#164a2c")
         def ren():
-            n = s.ask("Renomear segmento", s.data["segs"][i][0])
-            if n: s.data["segs"][i][0] = n; save_data(s.data); s.load_seg() if i == s.cur else s.draw_segs()
+            n = s.ask("Renomear segmento", s.st.seg(sid)["name"])
+            if n: s.st.rename(sid, n); s.load_seg() if sid == s.cur_id else s.draw_segs()
         def rm():
-            if len(s.data["segs"]) <= 1: return
+            if len(s.st.segs()) <= 1: return
             from tkinter import messagebox
-            if not messagebox.askyesno(APP, "Apagar o segmento \"%s\" e as chaves dele?" % s.data["segs"][i][0]): return
-            s.store_cur(); s.data["segs"].pop(i); s.cur = max(0, min(s.cur if s.cur < i else s.cur - 1, len(s.data["segs"]) - 1))
-            save_data(s.data); s.load_seg()
+            if not messagebox.askyesno(APP, "Apagar o segmento \"%s\" e as chaves dele?" % s.st.seg(sid)["name"]): return
+            s.store_cur(); s.st.delete(sid)
+            if sid == s.cur_id: s.cur_id = s.st.segs()[0]["id"]
+            s.load_seg()
         m.add_command(label="Renomear", command=ren); m.add_command(label="Apagar", command=rm)
         m.tk_popup(e.x_root, e.y_root)
+
+    # ---------- celular ----------
+    def upd_phbtn(s):
+        n = len(s.data["tokens"])
+        s.phbtn.config(text="📱 Celular" + (" (%d)" % n if n else ""), fg=A1 if n else TEXT)
+
+    def sync_event(s, kind, msg):
+        if kind == "pareado":
+            s.flash("Celular conectado: " + msg); s.upd_phbtn()
+            if getattr(s, "phwin", None):
+                try: s.phwin.destroy()
+                except Exception: pass
+        elif kind == "erro":
+            s.flash("Sincronização com o celular desligada: " + msg, ERR)
+
+    def phone_dialog(s):
+        code = s.sync.new_code()
+        d = tk.Toplevel(s.root); s.phwin = d; d.title("Conectar celular"); d.configure(bg=PANEL); d.transient(s.root); d.resizable(False, False)
+        tk.Label(d, text="Conectar o celular", fg=TEXT, bg=PANEL, font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
+        tk.Label(d, text="1. Celular no mesmo Wi-Fi deste PC.\n2. Abra o FW 2FA no celular e toque em \"Conectar ao PC\".\n3. Digite este código:",
+                 fg=MUTED, bg=PANEL, font=("Segoe UI", 10), justify="left").pack(anchor="w", padx=18)
+        tk.Label(d, text=code[:3] + " " + code[3:], fg=A1, bg=PANEL, font=("Consolas", 34, "bold")).pack(pady=(10, 0))
+        tk.Label(d, text="vale por 5 minutos  •  PC: %s:%d" % (lan_ip(), SYNC_PORT), fg=DIM, bg=PANEL, font=("Segoe UI", 9)).pack()
+        devs = s.data["tokens"]
+        if devs:
+            tk.Label(d, text="Celulares conectados:", fg=TEXT, bg=PANEL, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=18, pady=(14, 2))
+            for x in devs:
+                tk.Label(d, text="•  %s  (desde %s)" % (x["name"], x.get("since", "")), fg=MUTED, bg=PANEL, font=("Segoe UI", 9)).pack(anchor="w", padx=24)
+            def rm_all():
+                s.data["tokens"] = []; save_data(s.data); s.upd_phbtn(); d.destroy(); s.flash("Celulares desconectados")
+            b = tk.Label(d, text="Desconectar todos", fg=ERR, bg="#2a0d14", font=("Segoe UI", 9, "bold"), padx=10, pady=3, cursor="hand2")
+            b.pack(anchor="w", padx=18, pady=6); b.bind("<Button-1>", lambda e: rm_all())
+        tk.Label(d, text="Funciona só dentro da sua rede de casa. Se o Windows perguntar sobre o Firewall, permita em \"Redes privadas\".",
+                 fg=DIM, bg=PANEL, font=("Segoe UI", 8), wraplength=360, justify="left").pack(anchor="w", padx=18, pady=(10, 16))
 
     # ---------- edição ----------
     def on_edit(s, e=None):
         if s.txt.edit_modified():
-            s.txt.edit_modified(False); s.dirty += 1; d = s.dirty
-            s.root.after(450, lambda: d == s.dirty and (s.parse(), s.store_cur(), s.draw_segs()))
+            s.txt.edit_modified(False); s.dirty += 1; d = s.dirty; s.pending = 1
+            s.root.after(450, lambda: d == s.dirty and (s.parse(), s.store_cur(), s.draw_segs(), setattr(s, "pending", 0)))
 
     def paste_all(s):
         try: clip = s.root.clipboard_get()
