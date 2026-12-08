@@ -30,12 +30,7 @@ Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 Say "Arquivos atualizados."
 
 $exe = Join-Path $Root "ADB Control.exe"
-$mark = Join-Path $Sys "exe_casca.txt"
-if ((Test-Path $exe) -and -not (Test-Path $mark)) {
-    Say "Gerando o .exe novo uma única vez (cerca de 1 minuto, não feche esta janela)..." "Yellow"
-    Remove-Item -Force $exe -ErrorAction SilentlyContinue
-}
-if (-not (Test-Path $exe)) { & (Join-Path $Sys "construir.ps1"); if (Test-Path $exe) { Set-Content -Path $mark -Value "ok" } }
+# não gera mais o .exe aqui (o PyInstaller novo quebrava): sem .exe, abre pelo Python do PC
 Say "Abrindo o ADB Control..."
 if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $Root }
 elseif (Get-Command pyw -ErrorAction SilentlyContinue) { Start-Process pyw -ArgumentList "-3", ("`"" + (Join-Path $Sys "fwramos_adb.py") + "`"") -WorkingDirectory $Root }
