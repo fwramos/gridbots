@@ -1,6 +1,6 @@
 {
- "build": "0712-app11",
- "notes": "Atualização direto pela internet; ambiente Credenciais (2FA + notas)",
+ "build": "0712-app12",
+ "notes": "Lupa nas Credenciais: acha a conta no 2FA e nas notas",
  "files": [
   "fwramos_adb.py",
   "ui.html",

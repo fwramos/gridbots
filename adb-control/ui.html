@@ -87,7 +87,14 @@ body.envemu .tile [data-a="conn"]{display:none}
 body.envcred .devs,body.envcred .stats,body.envcred #hideAll,body.envcred #devTog,body.envcred #jpill{display:none!important}
 body.envcred .app{grid-template-columns:var(--sw) 1fr}body.lay-top.envcred .app{grid-template-columns:1fr}
 .credtop{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
-.credtop .q{flex:1;min-width:180px;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:12px;padding:9px 12px;color:var(--text);font:inherit}
+.cq{flex:1;min-width:220px;display:flex;align-items:center;gap:8px;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:12px;padding:0 12px}
+.cq:focus-within{border-color:var(--edge);box-shadow:0 0 14px var(--soft)}.cq b{cursor:pointer;color:var(--dim);display:none}.cq.has b{display:block}
+.credtop .q{flex:1;background:none;border:0;outline:none;padding:10px 0;color:var(--text);font:inherit}
+.chit{display:inline-block;font-size:10px;font-weight:800;border-radius:6px;padding:1px 7px;margin-right:6px;background:color-mix(in srgb,var(--c) 22%,transparent);color:var(--c);vertical-align:middle}
+.crow .go,.cnote .go{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:2px 8px;cursor:pointer}.crow .go:hover,.cnote .go:hover{color:var(--a1);border-color:var(--edge)}
+.crow.hit{grid-template-columns:26px 1fr auto auto 54px auto}
+.chead{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em;margin:10px 2px 6px}
+mark{background:color-mix(in srgb,var(--a1) 35%,transparent);color:inherit;border-radius:3px}
 .csegs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
 .cseg{border:1px solid var(--line);background:rgba(0,0,0,.35);color:var(--c);border-radius:12px;padding:7px 13px;font-weight:800;font-size:12.5px;cursor:pointer;display:flex;gap:8px;align-items:center}
 .cseg i{width:8px;height:8px;border-radius:50%;background:var(--c)}.cseg b{opacity:.85}
@@ -930,7 +937,7 @@ body.lay-top .main{grid-row:2}body.lay-top .devs{grid-row:2}
       <section class="page" id="p-cred">
         <div class="credtop">
           <div class="seg" id="credSp"><button data-v="2fa">🔐 2FA</button><button data-v="notas">📝 Notas</button></div>
-          <input class="q" id="credQ" placeholder="Buscar…">
+          <div class="cq"><span>🔎</span><input class="q" id="credQ" placeholder="Caçar conta em tudo: 2FA e notas (Ctrl+F)"><b id="credQx" title="Limpar">✕</b></div>
           <button class="btn" id="credPhone">📱 Celular <b id="credPh"></b></button>
         </div>
         <div class="csegs" id="credSegs"></div>
@@ -1878,7 +1885,30 @@ function renderCred(keepText){if(!$('#p-cred'))return;const sp=C2.sp,notes=sp===
     b.oncontextmenu=e=>{e.preventDefault();const x=credSegs().find(y=>y.id===b.dataset.id);popMenu(e,[["Renomear","list",async()=>{const n=await ask('Renomear segmento','Nome',x.name);if(n)send({t:'cred_rename',id:x.id,name:n})}],
       ["Apagar","trash",()=>confirmDo(`Apagar o segmento "${x.name}" e tudo dentro dele (no PC e no celular)?`,()=>send({t:'cred_del',id:x.id}))]])}});
   credList()}
+function hl(t,q){const e=esc(t);if(!q)return e;const i=t.toLowerCase().indexOf(q);return i<0?e:esc(t.slice(0,i))+'<mark>'+esc(t.slice(i,i+q.length))+'</mark>'+esc(t.slice(i+q.length))}
+function credGoto(sp,id,needle){credSave();C2.sp=sp;C2.cur[sp]=id;localStorage.setItem('credsp',sp);localStorage.setItem('credcur',JSON.stringify(C2.cur));
+  $('#credQ').value='';$('.cq').classList.remove('has');renderCred();const T=$('#credTxt'),i=needle?T.value.indexOf(needle):-1;
+  if(i>=0){T.focus();T.setSelectionRange(i,i+needle.length);const lh=parseFloat(getComputedStyle(T).lineHeight)||19;T.scrollTop=Math.max(0,T.value.slice(0,i).split('\n').length*lh-80)}}
+/** Lupa: procura a conta em TODOS os segmentos do 2FA e das notas. */
+function credSearchAll(q){const L=$('#credList');C2.rows=[];let h='',nA=0,nN=0;const acc=[],nts=[];
+  for(const g of C2.data.segs)parse2fa(g.text).forEach(a=>{if(a.name.toLowerCase().includes(q)||(a.secret&&a.secret.toLowerCase().includes(q)))acc.push([g,a])});
+  for(const g of C2.data.nsegs)notesOf(g.text).forEach(n=>{if(n.raw.toLowerCase().includes(q))nts.push([g,n])});
+  for(const g of C2.data.segs){if(acc.some(x=>x[0]===g))continue;if(g.text.toLowerCase().includes(q))for(const b of blocksOf(g.text)){const raw=b.join('\n');if(raw.toLowerCase().includes(q)&&!acc.some(x=>x[0]===g&&raw.includes(x[1].secret||'§')))acc.push([g,{name:b[0].trim().slice(0,40),secret:parse2fa(raw)[0]?.secret||null,raw}])}}
+  $('#credCnt').textContent=`${acc.length} no 2FA • ${nts.length} nas notas`;
+  if(acc.length){h+='<div class="chead">🔐 2FA</div>'+acc.map(([g,a],i)=>`<div class="crow hit ${a.secret?'':'bad'}" data-a="${i}"><span class="n">•</span><span class="nm"><span class="chit" style="--c:${CSEGCOL[g.name]||'#00c2ff'}">${esc(g.name)}</span>${hl(a.name,q)}</span>`+
+    (a.secret?`<span class="k" title="Copiar a chave">${a.secret.slice(0,4)}…${a.secret.slice(-4)}</span><span class="cd"></span><span class="tm"><i></i><span></span></span>`:`<span></span><span class="cd">sem chave 2FA</span><span></span>`)+`<span class="go">abrir</span></div>`).join('')}
+  if(nts.length){h+='<div class="chead">📝 Notas</div>'+nts.map(([g,n],i)=>`<div class="cnote" data-n="${i}" style="--c:${CSEGCOL[g.name]||'#00c2ff'}"><b><span class="chit" style="--c:${CSEGCOL[g.name]||'#00c2ff'}">${esc(g.name)}</span><span>${hl(n.title,q)}</span><span class="go" style="margin-left:auto">abrir</span></b>${n.body?`<p>${hl(n.body,q)}</p>`:''}</div>`).join('')}
+  L.innerHTML=h||`<div class="cempty">Nada encontrado para "<b>${esc(q)}</b>" no 2FA nem nas notas.</div>`;
+  L.querySelectorAll('.crow[data-a]').forEach(el=>{const[g,a]=acc[+el.dataset.a];const needle=a.secret&&g.text.includes(a.secret)?a.secret:a.name;
+    el.querySelector('.go').onclick=e=>{e.stopPropagation();credGoto('2fa',g.id,needle)};
+    if(!a.secret){el.onclick=()=>credGoto('2fa',g.id,needle);return}
+    const r={a,cd:el.querySelector('.cd'),bar:el.querySelector('.tm i'),s:el.querySelector('.tm span')};C2.rows.push(r);
+    el.onclick=e=>{if(e.target.closest('.k'))return copyTxt(a.secret,'Chave copiada: '+a.name);copyTxt(r.code||'','Código copiado: '+a.name)}});
+  L.querySelectorAll('.cnote[data-n]').forEach(el=>{const[g,n]=nts[+el.dataset.n];el.querySelector('.go').onclick=e=>{e.stopPropagation();credGoto('notas',g.id,n.raw.split('\n')[0])};el.onclick=()=>copyTxt(n.raw,'Nota copiada')});
+  credTick()}
 function credList(){const L=$('#credList'),g=credCurSeg(),q=$('#credQ').value.trim().toLowerCase();C2.rows=[];if(!g){L.innerHTML='';return}
+  $('.cq').classList.toggle('has',!!q);$('#credRT').textContent=q?'Resultados em tudo':(C2.sp==='notas'?'Notas':'Códigos');
+  if(q&&C2.data)return credSearchAll(q);
   if(C2.sp==='notas'){const N=notesOf(g.text),col=CSEGCOL[g.name]||'#00c2ff',d=N.filter(n=>n.dup).length;
     $('#credCnt').textContent=N.length+' nota'+(N.length===1?'':'s')+(d?` • ${d} duplicada(s)`:'');
     if(!N.length){L.innerHTML='<div class="cempty">Escreva ou cole as notas à esquerda.</div>';return}
@@ -1905,6 +1935,9 @@ function renderPhones(){const P=(C2.data&&C2.data.phones)||[];$('#credPhones').i
 $$('#credSp button').forEach(b=>b.onclick=()=>{if(b.dataset.v===C2.sp)return;credSave();C2.sp=b.dataset.v;localStorage.setItem('credsp',C2.sp);renderCred()});
 $('#credTxt').oninput=()=>{C2.dirty=1;clearTimeout(C2.timer);C2.timer=setTimeout(()=>{credSave();renderCred(true)},500)};
 $('#credQ').oninput=()=>credList();
+$('#credQx').onclick=()=>{$('#credQ').value='';credList();$('#credQ').focus()};
+$('#credQ').onkeydown=e=>{if(e.key==='Escape'){$('#credQ').value='';credList()}};
+document.addEventListener('keydown',e=>{if(S.page==='cred'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='f'){e.preventDefault();const q=$('#credQ');q.focus();q.select()}});
 $('#credPaste').onclick=async()=>{let t='';try{t=await navigator.clipboard.readText()}catch(e){}if(!t.trim()){toast('Use Ctrl+V na caixa da esquerda','warn');$('#credTxt').focus();return}
   const T=$('#credTxt');credSetText((T.value.trim()?T.value.replace(/\s+$/,'')+'\n\n':'')+t.trim()+'\n');toast(C2.sp==='notas'?notesOf(t).length+' nota(s) colada(s)':parse2fa(t).filter(a=>a.secret).length+' perfil(s) com 2FA colado(s)')};
 $('#credAct').onclick=()=>{const g=credCurSeg();if(!g)return;if(C2.sp==='notas'){const N=notesOf(g.text),k=N.filter(n=>!n.dup);if(k.length===N.length)return toast('Nenhuma nota duplicada');credSetText(k.map(n=>n.raw).join('\n\n')+'\n');toast((N.length-k.length)+' duplicada(s) removida(s)');return}

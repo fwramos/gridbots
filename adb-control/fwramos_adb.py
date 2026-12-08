@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP = "FWRamos ADB Control"
 VERSION = "2.1.0"
-BUILD = "0712-app11"
+BUILD = "0712-app12"
 SCRCPY_VERSION = "5.0.1"
 
 FROZEN = getattr(sys, "frozen", False)
