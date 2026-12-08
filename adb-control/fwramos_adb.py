@@ -4742,7 +4742,13 @@ def main():
             # o .exe roda a versão do .py que estiver na pasta (atualizar = só trocar os arquivos)
             os.environ["FWR_INNER"] = "1"
             import runpy
-            runpy.run_path(src, run_name="__main__")
+            try:
+                runpy.run_path(src, run_name="__main__")
+            except ImportError as e:              # .exe sem algum módulo: abre pelo Python instalado no PC
+                try:
+                    subprocess.Popen(["pythonw", src], cwd=BASE, creationflags=NO_WINDOW)
+                except Exception:
+                    raise e
             return
     killed = kill_old_instances() if not os.environ.get("FWR_KEEP_OTHERS") else 0
     lock = socket.socket()

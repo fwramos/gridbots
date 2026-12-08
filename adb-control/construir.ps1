@@ -20,7 +20,8 @@ Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 $add = @()
 foreach ($f in "ui.html", "scrcpy-server", "fwproxy.jar", "icon.ico") { $add += @("--add-data", ((Join-Path $Sys $f) + ";.")) }
 $hid = @()
-foreach ($m in "zipfile","runpy","shlex","urllib.request","urllib.parse","http.client","http.server","ssl","email","ipaddress","hashlib","tempfile","webbrowser","struct","math","clr","webview","webview.platforms.edgechromium","webview.platforms.winforms","psutil") { $hid += @("--hidden-import", $m) }
+foreach ($m in "zipfile","runpy","shlex","select","selectors","socketserver","_socket","socket","urllib.request","urllib.parse","http.client","http.server","http.cookies","ssl","_ssl","email","email.utils","email.parser","ipaddress","hashlib","hmac","secrets","uuid","ctypes","ctypes.wintypes","tempfile","webbrowser","struct","math","clr","webview","webview.platforms.edgechromium","webview.platforms.winforms","psutil") { $hid += @("--hidden-import", $m) }
+$hid += @("--collect-submodules", "http", "--collect-submodules", "email", "--collect-submodules", "urllib")
 
 Say "Gerando o ADB Control.exe (cerca de 1 minuto)..." "Cyan"
 & $pyExe @pyArgs -m PyInstaller --noconfirm --onefile --windowed --log-level WARN `
