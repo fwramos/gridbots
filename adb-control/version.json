@@ -1,0 +1,14 @@
+{
+ "build": "0712-app11",
+ "notes": "Atualização direto pela internet; ambiente Credenciais (2FA + notas)",
+ "files": [
+  "fwramos_adb.py",
+  "ui.html",
+  "fwrot.jar",
+  "fwproxy.jar",
+  "icon.ico",
+  "scrcpy-server",
+  "atualizar.ps1",
+  "construir.ps1"
+ ]
+}
